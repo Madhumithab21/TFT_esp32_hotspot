@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ESP32 TFT Image Dashboard</title>
+<style>
+body { font-family: Arial; text-align: center; }
+select, input, button { font-size: 16px; padding: 6px; }
+canvas { display:none; }
+</style>
+</head>
+
+<body>
+<h2>ESP32 Image Upload Dashboard</h2>
+
+<!-- ESP32 Selection -->
+<label>Select ESP32:</label><br><br>
+<select id="esp32">
+  <option value="192.168.4.1">ESP32 #1 (192.168.4.1)</option>
+  <option value="192.168.4.2">ESP32 #2 (192.168.4.2)</option>
+</select>
+
+<br><br>
+
+<input type="file" id="imgInput" accept="image/*"><br><br>
+<button onclick="uploadImage()">Upload Image</button>
+
+<canvas id="canvas" width="128" height="160"></canvas>
+
+<script>
+const WIDTH = 128;
+const HEIGHT = 160;
+
+function uploadImage() {
+  const ip = document.getElementById("esp32").value;
+  const fileInput = document.getElementById("imgInput");
+  if (!fileInput.files.length) {
+    alert("Select image first");
+    return;
+  }
+
+  const img = new Image();
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+
+  img.onload = () => {
+    ctx.drawImage(img, 0, 0, WIDTH, HEIGHT);
+    const data = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
+    const buffer = new Uint8Array(WIDTH * HEIGHT * 2);
+    let j = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      let r = data[i] >> 3;
+      let g = data[i+1] >> 2;
+      let b = data[i+2] >> 3;
+      let rgb = (r << 11) | (g << 5) | b;
+      buffer[j++] = rgb >> 8;
+      buffer[j++] = rgb & 0xFF;
+    }
+
+    fetch("http://" + ip + "/", {
+      method: "POST",
+      body: buffer
+    })
+    .then(() => alert("Uploaded to ESP32: " + ip))
+    .catch(() => alert("Upload failed"));
+  };
+
+  img.src = URL.createObjectURL(fileInput.files[0]);
+}
+</script>
+
+</body>
+</html>

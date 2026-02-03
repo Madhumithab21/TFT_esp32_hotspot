@@ -1,0 +1,161 @@
+# ================= IMPORTS =================
+from machine import Pin, SPI
+from st7735 import TFT
+import network
+import socket
+import gc
+
+gc.collect()
+
+# ================= TFT CONFIG =================
+WIDTH = 128
+HEIGHT = 160
+
+spi = SPI(
+    2,
+    baudrate=16000000,   # safer speed
+    polarity=0,
+    phase=0,
+    sck=Pin(14),
+    mosi=Pin(13),
+    miso=Pin(12)
+)
+
+tft = TFT(spi, 16, 17, 18)   # CS, DC, RST
+tft.initr()
+tft.rgb(True)
+
+# ================= DISPLAY FUNCTION =================
+def display_bin_image(filename):
+    try:
+        with open(filename, "rb") as f:
+            for y in range(HEIGHT):
+                line = f.read(WIDTH * 2)
+                if not line:
+                    break
+                tft._setwindowloc((0, y), (WIDTH - 1, y))
+                tft._writedata(line)
+        print("✅ Image displayed")
+    except Exception as e:
+        print("❌ Display error:", e)
+
+# ================= WIFI SOFTAP =================
+ap = network.WLAN(network.AP_IF)
+ap.active(True)
+ap.config(essid="ESP32-IMAGE", password="12345678")
+
+print("📡 ESP32 Wi-Fi Ready")
+print("🌐 IP:", ap.ifconfig()[0])
+
+# ================= HTML DASHBOARD =================
+HTML = """HTTP/1.1 200 OK
+Content-Type: text/html
+Connection: close
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>ESP32 TFT Image Upload</title>
+<style>
+body { font-family: Arial; text-align: center; background:#f2f2f2; }
+button { padding:10px 20px; font-size:16px; }
+canvas { display:none; }
+</style>
+</head>
+<body>
+
+<h2>ESP32 TFT Image Dashboard</h2>
+<p>Select image → Upload → Display on TFT</p>
+
+<input type="file" id="img" accept="image/*"><br><br>
+<button onclick="send()">Upload Image</button>
+
+<canvas id="c" width="128" height="160"></canvas>
+
+<script>
+const W = 128, H = 160;
+
+function send() {
+  const file = document.getElementById("img").files[0];
+  if (!file) { alert("Select image"); return; }
+
+  const img = new Image();
+  const canvas = document.getElementById("c");
+  const ctx = canvas.getContext("2d");
+
+  img.onload = () => {
+    ctx.drawImage(img, 0, 0, W, H);
+    const d = ctx.getImageData(0,0,W,H).data;
+    const buf = new Uint8Array(W*H*2);
+    let j = 0;
+
+    for (let i=0;i<d.length;i+=4){
+      let r = d[i]>>3;
+      let g = d[i+1]>>2;
+      let b = d[i+2]>>3;
+      let rgb = (r<<11)|(g<<5)|b;
+      buf[j++] = rgb>>8;
+      buf[j++] = rgb & 255;
+    }
+
+    fetch("/", { method:"POST", body: buf })
+      .then(()=>alert("✅ Image Uploaded"))
+      .catch(()=>alert("❌ Upload Failed"));
+  };
+
+  img.src = URL.createObjectURL(file);
+}
+</script>
+
+</body>
+</html>
+"""
+
+# ================= WEB SERVER =================
+s = socket.socket()
+s.bind(("", 80))
+s.listen(1)
+print("🌍 Web server started")
+
+while True:
+    conn, addr = s.accept()
+    print("Client:", addr)
+
+    # -------- READ HEADER BYTE-BY-BYTE (SAFE) --------
+    header = b""
+    while True:
+        b1 = conn.recv(1)
+        header += b1
+        if header.endswith(b"\r\n\r\n"):
+            break
+
+    # -------- IMAGE UPLOAD --------
+    if b"POST" in header:
+        content_length = 0
+        for line in header.split(b"\r\n"):
+            if b"Content-Length" in line:
+                content_length = int(line.split(b":")[1].strip())
+
+        print("📦 Image size:", content_length)
+
+        with open("image.bin", "wb") as f:
+            remaining = content_length
+            while remaining > 0:
+                chunk = conn.recv(512)
+                if not chunk:
+                    break
+                f.write(chunk)
+                remaining -= len(chunk)
+
+        conn.send(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nOK")
+        conn.close()
+
+        gc.collect()
+        display_bin_image("image.bin")
+        gc.collect()
+
+    # -------- DASHBOARD --------
+    else:
+        conn.send(HTML)
+        conn.close()
